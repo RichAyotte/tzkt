@@ -9,7 +9,7 @@ namespace Tzkt.Sync.Protocols.Proto24
     class TokensCommit(ProtocolHandler protocol) : ProtocolCommit(protocol)
     {
         public virtual async Task Apply(Block block,
-            List<(BigMap BigMap, BigMapKey? Key, BigMapUpdate Update, ContractOperation Op)> updates)
+            List<(BigMap BigMap, BigMapKey? Key, BigMapUpdate Update, ContractOperation Op, byte[]? PrevRawValue)> updates)
         {
             updates = updates.OrderBy(x => x.Op.Id).ThenBy(x => x.BigMap.Ptr).ToList();
             var ops = new Dictionary<ContractOperation, (
@@ -24,7 +24,7 @@ namespace Tzkt.Sync.Protocols.Proto24
 
             #region discover ledgers
             Dictionary<int, BigMap>? pendingBigMaps = null;
-            foreach (var (bigmap, _, update, op) in updates)
+            foreach (var (bigmap, _, update, op, _) in updates)
             {
                 if (update.Action == BigMapAction.Allocate)
                 {
@@ -256,7 +256,8 @@ namespace Tzkt.Sync.Protocols.Proto24
                     }
                 }
             }
-            foreach (var (bigmap, key, update, op) in updates)
+            List<(Dictionary<BigInteger, (List<(string, string, BigInteger)> Transfers, List<(string, BigInteger)> Balances)> Tokens, List<OwnerSlotChange> Changes)>? ownerPageChanges = null;
+            foreach (var (bigmap, key, update, op, prevRawValue) in updates)
             {
                 if ((bigmap.Tags & BigMapTag.LedgerTypes) == 0 || update.Action == BigMapAction.Allocate)
                     continue;
@@ -277,6 +278,16 @@ namespace Tzkt.Sync.Protocols.Proto24
                 {
                     ops[op] = (true, ops[op].Contract, ops[op].Tokens);
                 }
+                else if ((bigmap.Tags & BigMapTag.LedgerMask) == BigMapTag.Ledger13)
+                {
+                    var changes = BigMaps.ParseOwnerPage(key!.RawKey, prevRawValue,
+                        update.Action != BigMapAction.RemoveKey ? update.RawValue : null);
+                    if (changes.Count != 0)
+                    {
+                        ownerPageChanges ??= [];
+                        ownerPageChanges.Add((opCtx.Tokens, changes));
+                    }
+                }
                 else
                 {
                     foreach (var (address, tokenId, balance) in BigMaps.ParseLedger(bigmap, key!, update))
@@ -290,6 +301,8 @@ namespace Tzkt.Sync.Protocols.Proto24
                     }
                 }
             }
+            if (ownerPageChanges != null)
+                await AddOwnerPageBalances(ownerPageChanges);
             #endregion
 
             if (ops.Count == 0) return;
@@ -405,6 +418,47 @@ namespace Tzkt.Sync.Protocols.Proto24
                     }
                 }
             }
+        }
+
+        // An owner page names its holders by address index, so each changed slot becomes the old holder at balance 0
+        // and the new one at balance 1, and the diff handling below classifies it as a mint, transfer or burn.
+        async Task AddOwnerPageBalances(
+            List<(Dictionary<BigInteger, (List<(string, string, BigInteger)> Transfers, List<(string, BigInteger)> Balances)> Tokens, List<OwnerSlotChange> Changes)> pages)
+        {
+            var indices = new HashSet<int>();
+            foreach (var (_, changes) in pages)
+            {
+                foreach (var (_, prevOwner, owner) in changes)
+                {
+                    if (prevOwner is uint prev && prev <= int.MaxValue) indices.Add((int)prev);
+                    if (owner is uint next && next <= int.MaxValue) indices.Add((int)next);
+                }
+            }
+            await Cache.Accounts.PreloadByIndex(indices);
+
+            foreach (var (tokens, changes) in pages)
+            {
+                foreach (var (tokenId, prevOwner, owner) in changes)
+                {
+                    if (!tokens.TryGetValue(tokenId, out var tokenCtx))
+                    {
+                        tokenCtx = ([], []);
+                        tokens.Add(tokenId, tokenCtx);
+                    }
+                    if (prevOwner is uint prev)
+                        AddOwnerBalance(tokenCtx.Balances, tokenId, prev, BigInteger.Zero);
+                    if (owner is uint next)
+                        AddOwnerBalance(tokenCtx.Balances, tokenId, next, BigInteger.One);
+                }
+            }
+        }
+
+        void AddOwnerBalance(List<(string, BigInteger)> balances, BigInteger tokenId, uint index, BigInteger balance)
+        {
+            if (index <= int.MaxValue && Cache.Accounts.TryGetCachedByIndex((int)index, out var account))
+                balances.Add((account.Address, balance));
+            else
+                Logger.LogWarning("Owner page slot of token {tokenId} names address index {index}, which no account holds", tokenId, index);
         }
 
         async Task ResetLedgers(ContractOperation op, Contract contract)

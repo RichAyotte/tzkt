@@ -4,6 +4,11 @@
     {
         public bool Validation { get; set; } = true;
         public List<string>? Precompiles { get; set; } = null;
+
+        /// <summary>
+        /// Contracts whose big_map %pages (nat bytes) is a paged owner ledger, indexed as NFTs.
+        /// </summary>
+        public HashSet<string> PagedLedgers { get; set; } = [];
     }
 
     public static class TezosProtocolsConfigExt

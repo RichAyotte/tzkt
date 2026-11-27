@@ -1,4 +1,5 @@
-﻿using System.Numerics;
+﻿using System.Buffers.Binary;
+using System.Numerics;
 using System.Text.Json;
 using Netezos.Contracts;
 using Netezos.Encoding;
@@ -6,9 +7,51 @@ using Tzkt.Data.Models;
 
 namespace Tzkt.Sync.Protocols
 {
+    /// <summary>
+    /// One token whose owner changed in a paged owner ledger, owners given as protocol address indices.
+    /// Null means the slot holds no owner: never filled, or burned.
+    /// </summary>
+    readonly record struct OwnerSlotChange(BigInteger TokenId, uint? PrevOwner, uint? Owner);
+
     static class BigMaps
     {
-        public static BigMapTag GetTags(Contract contract, TreeView bigmap)
+        public const int OwnerPageSize = 1024;
+        const int OwnerSlotSize = 4;
+
+        /// <summary>
+        /// Compares two versions of one page of a paged owner ledger (big_map nat bytes) slot by slot.
+        /// Page p holds the owners of token ids p*1024 to p*1024+1023, each a 4-byte big-endian address index,
+        /// with 0x00000000 meaning no owner. A missing page, a removed one, or slots past a page's end hold no owner.
+        /// </summary>
+        public static List<OwnerSlotChange> ParseOwnerPage(byte[] rawKey, byte[]? prevRawValue, byte[]? rawValue)
+        {
+            var firstTokenId = (Micheline.FromBytes(rawKey) as MichelineInt)!.Value * OwnerPageSize;
+            var prev = prevRawValue == null ? [] : (Micheline.FromBytes(prevRawValue) as MichelineBytes)!.Value;
+            var next = rawValue == null ? [] : (Micheline.FromBytes(rawValue) as MichelineBytes)!.Value;
+
+            var slots = Math.Max(prev.Length, next.Length) / OwnerSlotSize;
+            var res = new List<OwnerSlotChange>();
+            for (int i = 0; i < slots; i++)
+            {
+                var prevOwner = ReadOwnerSlot(prev, i);
+                var owner = ReadOwnerSlot(next, i);
+                if (prevOwner != owner)
+                    res.Add(new(firstTokenId + i, prevOwner, owner));
+            }
+            return res;
+        }
+
+        static uint? ReadOwnerSlot(byte[] page, int slot)
+        {
+            var start = slot * OwnerSlotSize;
+            if (start + OwnerSlotSize > page.Length)
+                return null;
+
+            var owner = BinaryPrimitives.ReadUInt32BigEndian(page.AsSpan(start, OwnerSlotSize));
+            return owner == 0 ? null : owner;
+        }
+
+        public static BigMapTag GetTags(Contract contract, TreeView bigmap, IReadOnlySet<string> pagedLedgers)
         {
             var schema = (bigmap.Schema as BigMapSchema)!;
             var tags = BigMapTag.None;
@@ -38,8 +81,20 @@ namespace Tzkt.Sync.Protocols
             {
                 tags |= GetLedgerType(schema);
             }
+            else if (IsOwnerPages(contract, schema, pagedLedgers))
+            {
+                tags |= BigMapTag.Ledger13;
+            }
 
             return tags;
+        }
+
+        static bool IsOwnerPages(Contract contract, BigMapSchema schema, IReadOnlySet<string> pagedLedgers)
+        {
+            return schema.Field == "pages" &&
+                schema.Key is NatSchema &&
+                schema.Value is BytesSchema &&
+                pagedLedgers.Contains(contract.Address);
         }
 
         public static BigMapTag GetLedgerType(BigMapSchema schema)
