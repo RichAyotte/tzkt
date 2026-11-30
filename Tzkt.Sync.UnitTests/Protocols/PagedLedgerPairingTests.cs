@@ -107,25 +107,69 @@ namespace Tzkt.Sync.UnitTests.Protocols
         }
 
         // A router-shaped storage: the registry address sits in the record %data beside a big_map.
-        static TreeView Storage(string registryType, string registryValue) => Schema
-            .Create((MichelinePrim)Micheline.FromJson($$"""
+        static Schema RouterSchema(string registryType) => Schema.Create((MichelinePrim)Micheline.FromJson($$"""
+            {"prim":"pair","args":[
+                {"prim":"bool","annots":["%active"]},
                 {"prim":"pair","args":[
-                    {"prim":"bool","annots":["%active"]},
                     {"prim":"pair","args":[
-                        {"prim":"pair","args":[
-                            {"prim":"big_map","args":[{"prim":"bytes"},{"prim":"bytes"}],"annots":["%extension"]},
-                            {"prim":"{{registryType}}","annots":["%registry"]}
-                        ],"annots":["%data"]},
-                        {"prim":"option","args":[{"prim":"address"}],"annots":["%pending_admin"]}
-                    ]}
+                        {"prim":"big_map","args":[{"prim":"bytes"},{"prim":"bytes"}],"annots":["%extension"]},
+                        {"prim":"{{registryType}}","annots":["%registry"]}
+                    ],"annots":["%data"]},
+                    {"prim":"option","args":[{"prim":"address"}],"annots":["%pending_admin"]}
                 ]}
-                """)!)
-            .ToTreeView(Micheline.FromJson($$"""
-                {"prim":"Pair","args":[
-                    {"prim":"True"},
-                    {"prim":"Pair","args":[{"prim":"Pair","args":[{"int":"7"},{{registryValue}}]},{"prim":"None"}]}
-                ]}
-                """)!);
+            ]}
+            """)!);
+
+        static IMicheline RouterValue(string registryValue) => Micheline.FromJson($$"""
+            {"prim":"Pair","args":[
+                {"prim":"True"},
+                {"prim":"Pair","args":[{"prim":"Pair","args":[{"int":"7"},{{registryValue}}]},{"prim":"None"}]}
+            ]}
+            """)!;
+
+        static TreeView Storage(string registryType, string registryValue)
+            => RouterSchema(registryType).ToTreeView(RouterValue(registryValue));
+
+        // A router's storage row as Sync holds it, naming the given registry.
+        static Data.Models.Storage Row(int id, string registry) => new()
+        {
+            Id = id,
+            Level = 1,
+            ContractId = 2,
+            RawValue = RouterValue($$"""{"string":"{{registry}}"}""").ToBytes(),
+            JsonValue = "{}"
+        };
+
+        [Fact]
+        public void RowNamingTheRegistryMatches()
+        {
+            Assert.True(PagedLedgers.NamesRegistry(Row(5, Registry), RouterSchema("address"), Registry));
+        }
+
+        [Fact]
+        public void RowNamingAnotherRegistryDoesNotMatch()
+        {
+            Assert.False(PagedLedgers.NamesRegistry(Row(5, Other), RouterSchema("address"), Registry));
+        }
+
+        [Fact]
+        public void RowReusingAMatchedIdIsReadAgain()
+        {
+            var schema = RouterSchema("address");
+            Assert.True(PagedLedgers.NamesRegistry(Row(6, Registry), schema, Registry));
+
+            Assert.False(PagedLedgers.NamesRegistry(Row(6, Other), schema, Registry));
+        }
+
+        [Fact]
+        public void RowMatchedForOneRegistryDoesNotMatchAnother()
+        {
+            var schema = RouterSchema("address");
+            var row = Row(7, Registry);
+            Assert.True(PagedLedgers.NamesRegistry(row, schema, Registry));
+
+            Assert.False(PagedLedgers.NamesRegistry(row, schema, Router));
+        }
 
         [Fact]
         public void StoredRegistryReadFromString()

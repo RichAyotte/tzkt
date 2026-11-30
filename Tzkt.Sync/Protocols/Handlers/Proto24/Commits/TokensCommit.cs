@@ -455,8 +455,8 @@ namespace Tzkt.Sync.Protocols.Proto24
         }
 
         // A paged ledger may list its tokens under another contract, which wallets and explorers know it by. That contract
-        // cannot be written by the ledger, so it must already exist, and its data.registry must name the ledger, before its
-        // first token is listed; otherwise the block is refused rather than its tokens listed under the wrong contract.
+        // cannot be written by the ledger, so it must already exist, and its data.registry must name the ledger, whenever
+        // a token is listed; otherwise the block is refused rather than its tokens listed under the wrong contract.
         async Task<Contract> GetListingContract(Contract registry)
         {
             var address = Proto.PagedLedgers.ListUnder(registry.Address);
@@ -466,14 +466,16 @@ namespace Tzkt.Sync.Protocols.Proto24
             if (await Cache.Accounts.GetAsync(address) is not Contract listing)
                 throw new Exception($"Paged ledger {registry.Address} lists its tokens under {address}, which is not an originated contract");
 
+            var script = await Cache.Schemas.GetAsync(listing);
+            var storage = await Cache.Storages.GetAsync(listing);
+            if (!PagedLedgers.NamesRegistry(storage, script.Storage.Schema, registry.Address))
+            {
+                var stored = PagedLedgers.ReadRegistry(script.Storage.Schema.ToTreeView(Micheline.FromBytes(storage.RawValue)));
+                throw new Exception($"Paged ledger {registry.Address} lists its tokens under {address}, whose data.registry is {stored ?? "missing"}");
+            }
+
             if (!listing.Tags.HasFlag(ContractTags.Ledger))
             {
-                var script = await Cache.Schemas.GetAsync(listing);
-                var storage = await Cache.Storages.GetAsync(listing);
-                var stored = PagedLedgers.ReadRegistry(script.Storage.Schema.ToTreeView(Micheline.FromBytes(storage.RawValue)));
-                if (stored != registry.Address)
-                    throw new Exception($"Paged ledger {registry.Address} lists its tokens under {address}, whose data.registry is {stored ?? "missing"}");
-
                 Db.TryAttach(listing);
                 listing.Tags |= ContractTags.Ledger | ContractTags.Nft;
             }
@@ -1128,8 +1130,7 @@ namespace Tzkt.Sync.Protocols.Proto24
                     Db.TryAttach(c);
                     c.TokensCount--;
 
-                    // once its last token is reverted, a listing contract loses the tags GetListingContract gave it,
-                    // so the next token listed under it checks data.registry again
+                    // once its last token is reverted, a listing contract loses the tags GetListingContract gave it
                     if (c.TokensCount == 0 && Proto.PagedLedgers.IsSeparateListing(c.Address))
                         c.Tags &= ~(ContractTags.Ledger | ContractTags.Nft);
 

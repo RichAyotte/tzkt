@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Netezos.Contracts;
 using Netezos.Encoding;
 using Tzkt.Sync.Services;
@@ -74,6 +75,26 @@ namespace Tzkt.Sync.Protocols
         /// Whether the contract lists another contract's paged ledger, so its ledger tags come from that ledger.
         /// </summary>
         public bool IsSeparateListing(string address) => SeparateListings.Contains(address);
+
+        // A storage row's value is never rewritten in place, but its Id is reused once a reorg reverts it,
+        // so a row is remembered by object rather than by Id.
+        static readonly ConditionalWeakTable<Data.Models.Storage, string> MatchedRegistry = [];
+
+        /// <summary>
+        /// Whether a listing contract's storage row names the registry at data.registry,
+        /// decoding each row only until it is found to name it.
+        /// </summary>
+        public static bool NamesRegistry(Data.Models.Storage storage, Schema schema, string registry)
+        {
+            if (MatchedRegistry.TryGetValue(storage, out var matched) && matched == registry)
+                return true;
+
+            if (ReadRegistry(schema.ToTreeView(Micheline.FromBytes(storage.RawValue))) != registry)
+                return false;
+
+            MatchedRegistry.AddOrUpdate(storage, registry);
+            return true;
+        }
 
         /// <summary>
         /// The address a listing contract's storage holds at data.registry, or null where it holds none.
