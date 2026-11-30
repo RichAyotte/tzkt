@@ -76,23 +76,24 @@ namespace Tzkt.Sync.Protocols
         /// </summary>
         public bool IsSeparateListing(string address) => SeparateListings.Contains(address);
 
-        // A storage row's value is never rewritten in place, but its Id is reused once a reorg reverts it,
-        // so a row is remembered by object rather than by Id.
-        static readonly ConditionalWeakTable<Data.Models.Storage, string> MatchedRegistry = [];
+        // Remembered by the value's byte array rather than by row Id, which a reorg reuses once it reverts the row,
+        // or by row object, whose value a protocol migration may replace; every new value is a new array.
+        static readonly ConditionalWeakTable<byte[], string> MatchedRegistry = [];
 
         /// <summary>
         /// Whether a listing contract's storage row names the registry at data.registry,
-        /// decoding each row only until it is found to name it.
+        /// decoding each stored value only until it is found to name it.
         /// </summary>
         public static bool NamesRegistry(Data.Models.Storage storage, Schema schema, string registry)
         {
-            if (MatchedRegistry.TryGetValue(storage, out var matched) && matched == registry)
+            var value = storage.RawValue;
+            if (MatchedRegistry.TryGetValue(value, out var matched) && matched == registry)
                 return true;
 
-            if (ReadRegistry(schema.ToTreeView(Micheline.FromBytes(storage.RawValue))) != registry)
+            if (ReadRegistry(schema.ToTreeView(Micheline.FromBytes(value))) != registry)
                 return false;
 
-            MatchedRegistry.AddOrUpdate(storage, registry);
+            MatchedRegistry.AddOrUpdate(value, registry);
             return true;
         }
 

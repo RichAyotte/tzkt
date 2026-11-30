@@ -162,6 +162,18 @@ namespace Tzkt.Sync.UnitTests.Protocols
         }
 
         [Fact]
+        public void RowWhoseValueIsReplacedIsReadAgain()
+        {
+            var schema = RouterSchema("address");
+            var row = Row(8, Registry);
+            Assert.True(PagedLedgers.NamesRegistry(row, schema, Registry));
+
+            row.RawValue = Row(8, Other).RawValue;
+
+            Assert.False(PagedLedgers.NamesRegistry(row, schema, Registry));
+        }
+
+        [Fact]
         public void RowMatchedForOneRegistryDoesNotMatchAnother()
         {
             var schema = RouterSchema("address");
