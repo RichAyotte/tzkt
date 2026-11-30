@@ -479,9 +479,9 @@ namespace Tzkt.Sync.Protocols.Proto24
 
         protected virtual BigMapTag GetTags(Contract contract, TreeView node)
         {
-            var tags = BigMaps.GetTags(contract, node, Proto.Config.PagedLedgers);
+            var tags = BigMaps.GetTags(contract, node, Proto.PagedLedgers);
             if ((tags & BigMapTag.LedgerMask) != BigMapTag.Ledger13 &&
-                Proto.Config.PagedLedgers.Contains(contract.Address) &&
+                Proto.PagedLedgers.IsRegistry(contract.Address) &&
                 (node.Schema as BigMapSchema)!.Field == "pages")
                 Logger.LogWarning("Paged ledger {contract} has a big_map %pages that is not nat bytes, so its tokens are not indexed", contract.Address);
             return tags;

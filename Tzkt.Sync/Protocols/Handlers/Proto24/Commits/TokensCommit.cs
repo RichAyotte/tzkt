@@ -36,6 +36,11 @@ namespace Tzkt.Sync.Protocols.Proto24
                                 : (op as OriginationOperation)!.ContractId!.Value
                         ) as Contract)!;
 
+                        // the contract a paged ledger is listed under is tagged by GetListingContract instead
+                        if ((bigmap.Tags & BigMapTag.LedgerMask) == BigMapTag.Ledger13 &&
+                            Proto.PagedLedgers.ListUnder(contract.Address) != contract.Address)
+                            continue;
+
                         if (contract.Tags.HasFlag(ContractTags.Ledger))
                         {
                             // there must be only one ledger bigmap
@@ -61,6 +66,18 @@ namespace Tzkt.Sync.Protocols.Proto24
                                 : (op as OriginationOperation)!.ContractId!.Value
                         ) as Contract)!;
 
+                        if ((bigmap.Tags & BigMapTag.LedgerMask) == BigMapTag.Ledger13)
+                        {
+                            var listing = Proto.PagedLedgers.ListUnder(contract.Address);
+                            if (listing != contract.Address)
+                            {
+                                // a listing contract that was never originated was never tagged
+                                if (await Cache.Accounts.GetAsync(listing) is not Contract listingContract)
+                                    continue;
+                                contract = listingContract;
+                            }
+                        }
+
                         Db.TryAttach(contract);
                         contract.Tags &= ~ContractTags.Ledger;
                         if ((bigmap.Tags & BigMapTag.LedgerNft) != 0)
@@ -69,7 +86,9 @@ namespace Tzkt.Sync.Protocols.Proto24
                 }
                 else if ((bigmap.Tags & (BigMapTag.Persistent | BigMapTag.Ledger)) == BigMapTag.Persistent &&
                     op is TransactionOperation tx && tx.Entrypoint == "transfer" && await Cache.Accounts.GetAsync(tx.TargetId) is Contract contract &&
-                    (contract.Tags & (ContractTags.FA | ContractTags.Ledger)) == ContractTags.FA)
+                    (contract.Tags & (ContractTags.FA | ContractTags.Ledger)) == ContractTags.FA &&
+                    // a paged ledger listed under another contract stays untagged, yet its ledger is already known
+                    !Proto.PagedLedgers.IsRegistry(contract.Address))
                 {
                     Db.TryAttach(bigmap);
                     bigmap.Tags |= BigMaps.GetLedgerType(bigmap.Schema);
@@ -262,6 +281,16 @@ namespace Tzkt.Sync.Protocols.Proto24
                 if ((bigmap.Tags & BigMapTag.LedgerTypes) == 0 || update.Action == BigMapAction.Allocate)
                     continue;
 
+                var isOwnerPages = (bigmap.Tags & BigMapTag.LedgerMask) == BigMapTag.Ledger13;
+                List<OwnerSlotChange>? ownerChanges = null;
+                if (isOwnerPages && update.Action != BigMapAction.Remove)
+                {
+                    ownerChanges = BigMaps.ParseOwnerPage(key!.RawKey, prevRawValue,
+                        update.Action != BigMapAction.RemoveKey ? update.RawValue : null);
+                    if (ownerChanges.Count == 0)
+                        continue;
+                }
+
                 if (!ops.TryGetValue(op, out var opCtx))
                 {
                     var contract = (await Cache.Accounts.GetAsync(
@@ -269,6 +298,16 @@ namespace Tzkt.Sync.Protocols.Proto24
                             ? tx.TargetId
                             : (op as OriginationOperation)!.ContractId!.Value
                     ) as Contract)!;
+
+                    if (isOwnerPages)
+                    {
+                        if (update.Action != BigMapAction.Remove)
+                            contract = await GetListingContract(contract);
+                        else if (await Cache.Accounts.GetAsync(Proto.PagedLedgers.ListUnder(contract.Address)) is Contract listing)
+                            contract = listing;
+                        else
+                            continue; // nothing was listed under a contract never originated
+                    }
 
                     opCtx = (false, contract, []);
                     ops.Add(op, opCtx);
@@ -278,15 +317,10 @@ namespace Tzkt.Sync.Protocols.Proto24
                 {
                     ops[op] = (true, ops[op].Contract, ops[op].Tokens);
                 }
-                else if ((bigmap.Tags & BigMapTag.LedgerMask) == BigMapTag.Ledger13)
+                else if (ownerChanges != null)
                 {
-                    var changes = BigMaps.ParseOwnerPage(key!.RawKey, prevRawValue,
-                        update.Action != BigMapAction.RemoveKey ? update.RawValue : null);
-                    if (changes.Count != 0)
-                    {
-                        ownerPageChanges ??= [];
-                        ownerPageChanges.Add((opCtx.Tokens, changes));
-                    }
+                    ownerPageChanges ??= [];
+                    ownerPageChanges.Add((opCtx.Tokens, ownerChanges));
                 }
                 else
                 {
@@ -418,6 +452,32 @@ namespace Tzkt.Sync.Protocols.Proto24
                     }
                 }
             }
+        }
+
+        // A paged ledger may list its tokens under another contract, which wallets and explorers know it by. That contract
+        // cannot be written by the ledger, so it must already exist, and its data.registry must name the ledger, before its
+        // first token is listed; otherwise the block is refused rather than its tokens listed under the wrong contract.
+        async Task<Contract> GetListingContract(Contract registry)
+        {
+            var address = Proto.PagedLedgers.ListUnder(registry.Address);
+            if (address == registry.Address)
+                return registry;
+
+            if (await Cache.Accounts.GetAsync(address) is not Contract listing)
+                throw new Exception($"Paged ledger {registry.Address} lists its tokens under {address}, which is not an originated contract");
+
+            if (!listing.Tags.HasFlag(ContractTags.Ledger))
+            {
+                var script = await Cache.Schemas.GetAsync(listing);
+                var storage = await Cache.Storages.GetAsync(listing);
+                var stored = PagedLedgers.ReadRegistry(script.Storage.Schema.ToTreeView(Micheline.FromBytes(storage.RawValue)));
+                if (stored != registry.Address)
+                    throw new Exception($"Paged ledger {registry.Address} lists its tokens under {address}, whose data.registry is {stored ?? "missing"}");
+
+                Db.TryAttach(listing);
+                listing.Tags |= ContractTags.Ledger | ContractTags.Nft;
+            }
+            return listing;
         }
 
         // An owner page names its holders by address index, so each changed slot becomes the old holder at balance 0
@@ -1067,6 +1127,11 @@ namespace Tzkt.Sync.Protocols.Proto24
                     var c = (Contract)Cache.Accounts.GetCached(token.ContractId);
                     Db.TryAttach(c);
                     c.TokensCount--;
+
+                    // once its last token is reverted, a listing contract loses the tags GetListingContract gave it,
+                    // so the next token listed under it checks data.registry again
+                    if (c.TokensCount == 0 && Proto.PagedLedgers.IsSeparateListing(c.Address))
+                        c.Tags &= ~(ContractTags.Ledger | ContractTags.Nft);
 
                     state.TokensCount--;
                 }

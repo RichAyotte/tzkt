@@ -34,7 +34,7 @@ namespace Tzkt.Sync.UnitTests.Protocols
                 LastLevel = 1
             },
             node,
-            new HashSet<string> { Registry });
+            PagedLedgers.Parse([new() { Registry = Registry }]));
 
         [Fact]
         public void ConfiguredRegistryPagesIsNftLedger()

@@ -51,7 +51,7 @@ namespace Tzkt.Sync.Protocols
             return owner == 0 ? null : owner;
         }
 
-        public static BigMapTag GetTags(Contract contract, TreeView bigmap, IReadOnlySet<string> pagedLedgers)
+        public static BigMapTag GetTags(Contract contract, TreeView bigmap, PagedLedgers pagedLedgers)
         {
             var schema = (bigmap.Schema as BigMapSchema)!;
             var tags = BigMapTag.None;
@@ -89,12 +89,12 @@ namespace Tzkt.Sync.Protocols
             return tags;
         }
 
-        static bool IsOwnerPages(Contract contract, BigMapSchema schema, IReadOnlySet<string> pagedLedgers)
+        static bool IsOwnerPages(Contract contract, BigMapSchema schema, PagedLedgers pagedLedgers)
         {
             return schema.Field == "pages" &&
                 schema.Key is NatSchema &&
                 schema.Value is BytesSchema &&
-                pagedLedgers.Contains(contract.Address);
+                pagedLedgers.IsRegistry(contract.Address);
         }
 
         public static BigMapTag GetLedgerType(BigMapSchema schema)
