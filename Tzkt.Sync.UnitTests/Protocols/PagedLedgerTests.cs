@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using Netezos.Encoding;
+using Tzkt.Data.Models;
 using Tzkt.Sync.Protocols;
 
 namespace Tzkt.Sync.UnitTests.Protocols
@@ -139,6 +140,42 @@ namespace Tzkt.Sync.UnitTests.Protocols
             var changes = Parse(Slots((0, 0), (0, 5)), Slots((0, 5), (9, 5)));
 
             Assert.Equal([new OwnerSlotChange(FirstTokenId + 1, null, 9)], changes);
+        }
+
+        const string Holder = "KT1BEqzn5Wx8uJrZNvuS9DVHmLvG9td3fDLi";
+
+        static Account? HeldByIndex(int index) => index == 9 ? new Contract
+        {
+            Id = 1,
+            Address = Holder,
+            Type = AccountType.Contract,
+            Kind = ContractKind.SmartContract,
+            FirstLevel = 1,
+            LastLevel = 1,
+            Index = 9
+        } : null;
+
+        [Fact]
+        public void OwnerIndexHeldByAnAccountNamesItsAddress()
+        {
+            Assert.Equal(Holder, BigMaps.OwnerAddress(FirstTokenId, 9, HeldByIndex));
+        }
+
+        [Fact]
+        public void OwnerIndexNoAccountHoldsStopsSync()
+        {
+            var ex = Assert.Throws<Exception>(() => BigMaps.OwnerAddress(FirstTokenId, 8, HeldByIndex));
+
+            Assert.Contains($"token {FirstTokenId}", ex.Message);
+            Assert.Contains("index 8", ex.Message);
+        }
+
+        [Fact]
+        public void OwnerIndexPastAnyAccountIndexStopsSync()
+        {
+            var ex = Assert.Throws<Exception>(() => BigMaps.OwnerAddress(FirstTokenId, uint.MaxValue, HeldByIndex));
+
+            Assert.Contains($"index {uint.MaxValue}", ex.Message);
         }
     }
 }

@@ -498,6 +498,7 @@ namespace Tzkt.Sync.Protocols.Proto24
             }
             await Cache.Accounts.PreloadByIndex(indices);
 
+            Func<int, Account?> heldByIndex = HeldByIndex;
             foreach (var (tokens, changes) in pages)
             {
                 foreach (var (tokenId, prevOwner, owner) in changes)
@@ -508,20 +509,14 @@ namespace Tzkt.Sync.Protocols.Proto24
                         tokens.Add(tokenId, tokenCtx);
                     }
                     if (prevOwner is uint prev)
-                        AddOwnerBalance(tokenCtx.Balances, tokenId, prev, BigInteger.Zero);
+                        tokenCtx.Balances.Add((BigMaps.OwnerAddress(tokenId, prev, heldByIndex), BigInteger.Zero));
                     if (owner is uint next)
-                        AddOwnerBalance(tokenCtx.Balances, tokenId, next, BigInteger.One);
+                        tokenCtx.Balances.Add((BigMaps.OwnerAddress(tokenId, next, heldByIndex), BigInteger.One));
                 }
             }
         }
 
-        void AddOwnerBalance(List<(string, BigInteger)> balances, BigInteger tokenId, uint index, BigInteger balance)
-        {
-            if (index <= int.MaxValue && Cache.Accounts.TryGetCachedByIndex((int)index, out var account))
-                balances.Add((account.Address, balance));
-            else
-                Logger.LogWarning("Owner page slot of token {tokenId} names address index {index}, which no account holds", tokenId, index);
-        }
+        Account? HeldByIndex(int index) => Cache.Accounts.TryGetCachedByIndex(index, out var account) ? account : null;
 
         async Task ResetLedgers(ContractOperation op, Contract contract)
         {

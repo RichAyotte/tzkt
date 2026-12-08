@@ -54,6 +54,18 @@ namespace Tzkt.Sync.Protocols
             return owner == 0 ? null : owner;
         }
 
+        /// <summary>
+        /// The address an owner slot names. An index no account holds stops Sync at the block, since listing
+        /// the token without that holder would record a mint, transfer or burn the chain never made.
+        /// </summary>
+        public static string OwnerAddress(BigInteger tokenId, uint index, Func<int, Account?> heldByIndex)
+        {
+            if (index <= int.MaxValue && heldByIndex((int)index) is Account account)
+                return account.Address;
+
+            throw new Exception($"Owner page slot of token {tokenId} names address index {index}, which no account holds");
+        }
+
         public static BigMapTag GetTags(Contract contract, TreeView bigmap, PagedLedgers pagedLedgers)
         {
             var schema = (bigmap.Schema as BigMapSchema)!;
