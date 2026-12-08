@@ -10,16 +10,26 @@ namespace Tzkt.Sync.UnitTests.Protocols
         const int PageId = 2;
         const int FirstTokenId = PageId * 1024;
 
+        // Non-zero in both bytes, so a decoder that reads the stamp as part of an owner gets a wrong index.
+        const ushort Stamp = 0x0102;
+
         static byte[] Key(BigInteger pageId) => new MichelineInt(pageId).ToBytes();
 
-        // Each owner is a protocol address index written as one 4-byte big-endian slot; 0 is the no-owner slot.
-        static byte[] Page(params uint[] owners)
+        // Each slot is 6 bytes: the owner's protocol address index, 4 bytes big-endian, 0 meaning no owner,
+        // then the title's 2-byte jurisdiction number.
+        static byte[] Slots(params (uint Owner, ushort Jurisdiction)[] slots)
         {
-            var bytes = new byte[owners.Length * 4];
-            for (int i = 0; i < owners.Length; i++)
-                BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(i * 4), owners[i]);
+            var bytes = new byte[slots.Length * 6];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(i * 6), slots[i].Owner);
+                BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(i * 6 + 4), slots[i].Jurisdiction);
+            }
             return new MichelineBytes(bytes).ToBytes();
         }
+
+        static byte[] Page(params uint[] owners)
+            => Slots([.. owners.Select(owner => (owner, owner == 0 ? (ushort)0 : Stamp))]);
 
         static List<OwnerSlotChange> Parse(byte[]? prev, byte[]? next)
             => BigMaps.ParseOwnerPage(Key(PageId), prev, next);
@@ -35,9 +45,13 @@ namespace Tzkt.Sync.UnitTests.Protocols
         [Fact]
         public void MintIntoNewPage()
         {
-            var changes = Parse(null, Page(5));
+            var changes = Parse(null, Page(5, 6));
 
-            Assert.Equal([new OwnerSlotChange(FirstTokenId, null, 5)], changes);
+            Assert.Equal(
+            [
+                new OwnerSlotChange(FirstTokenId, null, 5),
+                new OwnerSlotChange(FirstTokenId + 1, null, 6),
+            ], changes);
         }
 
         [Fact]
@@ -98,9 +112,33 @@ namespace Tzkt.Sync.UnitTests.Protocols
         [Fact]
         public void HighestIndexIsUnsigned()
         {
-            var changes = Parse(Page(0), Page(uint.MaxValue));
+            var changes = Parse(Page(7, 0), Page(7, uint.MaxValue));
 
-            Assert.Equal([new OwnerSlotChange(FirstTokenId, null, uint.MaxValue)], changes);
+            Assert.Equal([new OwnerSlotChange(FirstTokenId + 1, null, uint.MaxValue)], changes);
+        }
+
+        [Fact]
+        public void JurisdictionNumberOnlyChangeYieldsNothing()
+        {
+            var changes = Parse(Slots((7, 1), (8, 1)), Slots((7, 1), (8, 2)));
+
+            Assert.Empty(changes);
+        }
+
+        [Fact]
+        public void OwnerAndJurisdictionNumberChangedTogetherYieldOneMove()
+        {
+            var changes = Parse(Slots((7, 1), (8, 1)), Slots((7, 1), (3, 2)));
+
+            Assert.Equal([new OwnerSlotChange(FirstTokenId + 1, 8, 3)], changes);
+        }
+
+        [Fact]
+        public void StampBesideNoOwnerHoldsNoOwner()
+        {
+            var changes = Parse(Slots((0, 0), (0, 5)), Slots((0, 5), (9, 5)));
+
+            Assert.Equal([new OwnerSlotChange(FirstTokenId + 1, null, 9)], changes);
         }
     }
 }

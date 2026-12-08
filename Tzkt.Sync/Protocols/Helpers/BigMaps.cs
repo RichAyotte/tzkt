@@ -16,12 +16,15 @@ namespace Tzkt.Sync.Protocols
     static class BigMaps
     {
         public const int OwnerPageSize = 1024;
-        const int OwnerSlotSize = 4;
+        const int OwnerSlotSize = 6;
+        const int OwnerIndexSize = 4;
 
         /// <summary>
         /// Compares two versions of one page of a paged owner ledger (big_map nat bytes) slot by slot.
-        /// Page p holds the owners of token ids p*1024 to p*1024+1023, each a 4-byte big-endian address index,
-        /// with 0x00000000 meaning no owner. A missing page, a removed one, or slots past a page's end hold no owner.
+        /// Page p holds the slots of token ids p*1024 to p*1024+1023. Each 6-byte slot is the owner's 4-byte
+        /// big-endian address index, 0x00000000 meaning no owner, then a 2-byte jurisdiction number, which is
+        /// not a holder, so a slot whose number alone changed yields nothing.
+        /// A missing page, a removed one, or slots past a page's end hold no owner.
         /// </summary>
         public static List<OwnerSlotChange> ParseOwnerPage(byte[] rawKey, byte[]? prevRawValue, byte[]? rawValue)
         {
@@ -47,7 +50,7 @@ namespace Tzkt.Sync.Protocols
             if (start + OwnerSlotSize > page.Length)
                 return null;
 
-            var owner = BinaryPrimitives.ReadUInt32BigEndian(page.AsSpan(start, OwnerSlotSize));
+            var owner = BinaryPrimitives.ReadUInt32BigEndian(page.AsSpan(start, OwnerIndexSize));
             return owner == 0 ? null : owner;
         }
 
