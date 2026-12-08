@@ -104,12 +104,17 @@ namespace Tzkt.Sync.Protocols
             return tags;
         }
 
+        // A configured ledger whose %pages has another type would have none of its tokens indexed,
+        // so Sync stops at the block rather than carry on without them.
         static bool IsOwnerPages(Contract contract, BigMapSchema schema, PagedLedgers pagedLedgers)
         {
-            return schema.Field == "pages" &&
-                schema.Key is NatSchema &&
-                schema.Value is BytesSchema &&
-                pagedLedgers.IsRegistry(contract.Address);
+            if (schema.Field != "pages" || !pagedLedgers.IsRegistry(contract.Address))
+                return false;
+
+            if (schema.Key is not NatSchema || schema.Value is not BytesSchema)
+                throw new Exception($"Paged ledger {contract.Address} has a big_map %pages that is not nat bytes, so its tokens cannot be indexed");
+
+            return true;
         }
 
         public static BigMapTag GetLedgerType(BigMapSchema schema)

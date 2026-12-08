@@ -61,12 +61,14 @@ namespace Tzkt.Sync.UnitTests.Protocols
             Assert.Equal(BigMapTag.None, tags & BigMapTag.LedgerMask);
         }
 
-        [Fact]
-        public void ConfiguredRegistryPagesOfOtherTypeIsNotLedger()
+        [Theory]
+        [InlineData("nat", "nat")]
+        [InlineData("string", "bytes")]
+        public void ConfiguredRegistryPagesOfOtherTypeStopsSync(string keyType, string valueType)
         {
-            var tags = Tags(Registry, BigMapNode("pages", "nat", "nat"));
+            var ex = Assert.Throws<Exception>(() => Tags(Registry, BigMapNode("pages", keyType, valueType)));
 
-            Assert.Equal(BigMapTag.None, tags & BigMapTag.LedgerMask);
+            Assert.Contains(Registry, ex.Message);
         }
     }
 }

@@ -477,15 +477,7 @@ namespace Tzkt.Sync.Protocols.Proto24
             }
         }
 
-        protected virtual BigMapTag GetTags(Contract contract, TreeView node)
-        {
-            var tags = BigMaps.GetTags(contract, node, Proto.PagedLedgers);
-            if ((tags & BigMapTag.LedgerMask) != BigMapTag.Ledger13 &&
-                Proto.PagedLedgers.IsRegistry(contract.Address) &&
-                (node.Schema as BigMapSchema)!.Field == "pages")
-                Logger.LogWarning("Paged ledger {contract} has a big_map %pages that is not nat bytes, so its tokens are not indexed", contract.Address);
-            return tags;
-        }
+        protected virtual BigMapTag GetTags(Contract contract, TreeView node) => BigMaps.GetTags(contract, node, Proto.PagedLedgers);
 
         public virtual async Task Revert(Block block)
         {
